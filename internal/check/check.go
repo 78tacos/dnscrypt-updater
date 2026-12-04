@@ -117,7 +117,7 @@ func (e Engine) Run(ctx context.Context, cfg config.File, st config.State, force
 	if !rel.PublishedAt.IsZero() {
 		out.PublishedAt = rel.PublishedAt.UTC().Format(time.RFC3339)
 	}
-	e.fillOfficialAsset(&out, &st, rel)
+	e.fillOfficialAsset(&out, &st, rel, gh.NotModified)
 
 	if out.NotFound {
 		out.Message = "dnscrypt-proxy not found. Install with -install (or the tray), or set binary_path / current_version. No version was invented."
@@ -149,7 +149,7 @@ func (e Engine) Run(ctx context.Context, cfg config.File, st config.State, force
 	return out, st, nil
 }
 
-func (e Engine) fillOfficialAsset(out *Result, st *config.State, rel githubrel.Release) {
+func (e Engine) fillOfficialAsset(out *Result, st *config.State, rel githubrel.Release, notModified bool) {
 	out.MinisignPubKey = githubrel.MinisignPubKey
 	goos, goarch := e.GOOS, e.GOARCH
 	if goos == "" {
@@ -169,10 +169,17 @@ func (e Engine) fillOfficialAsset(out *Result, st *config.State, rel githubrel.R
 		st.CachedMinisigURL = out.MinisigURL
 		return
 	}
-	out.OfficialAsset = st.CachedAssetName
-	out.OfficialAssetURL = st.CachedAssetURL
-	out.MinisigName = st.CachedMinisigName
-	out.MinisigURL = st.CachedMinisigURL
+	if notModified {
+		out.OfficialAsset = st.CachedAssetName
+		out.OfficialAssetURL = st.CachedAssetURL
+		out.MinisigName = st.CachedMinisigName
+		out.MinisigURL = st.CachedMinisigURL
+		return
+	}
+	// Fresh release without a signed archive for this platform: never pair the
+	// new tag with a previous release's cached URLs.
+	st.CachedAssetName, st.CachedAssetURL = "", ""
+	st.CachedMinisigName, st.CachedMinisigURL = "", ""
 }
 
 func decideNotify(res Result, cfg config.File, st config.State, force bool) (bool, string) {

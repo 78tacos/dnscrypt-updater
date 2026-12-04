@@ -225,18 +225,23 @@ func TestVerifyArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	sig := r.Sign(priv)
+	_ = r
+	raw, _ := os.ReadFile(path)
+	sig := minisign.SignWithComments(priv, raw, "timestamp:1\tfile:a.zip", "")
 	pubText, err := pub.MarshalText()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyArchive(path, sig, string(pubText)); err != nil {
+	if err := verifyArchive(path, sig, string(pubText), "a.zip"); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyArchive(path, sig, githubrel.MinisignPubKey); err == nil {
+	if err := verifyArchive(path, sig, githubrel.MinisignPubKey, "a.zip"); err == nil {
 		t.Fatal("wrong key must fail")
 	}
-	if err := verifyArchive(path, []byte("untrusted comment: x\nnot-a-sig\n"), string(pubText)); err == nil {
+	if err := verifyArchive(path, sig, string(pubText), "other.zip"); err == nil {
+		t.Fatal("mismatched asset name must fail")
+	}
+	if err := verifyArchive(path, []byte("untrusted comment: x\nnot-a-sig\n"), string(pubText), "a.zip"); err == nil {
 		t.Fatal("garbage sig must fail")
 	}
 }
@@ -277,7 +282,9 @@ func TestApplyEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = zf.Close()
-	sig := r.Sign(priv)
+	_ = r
+	rawZip, _ := os.ReadFile(zipPath)
+	sig := minisign.SignWithComments(priv, rawZip, "timestamp:1\tfile:dnscrypt-proxy-win64-2.1.18.zip", "")
 	sigPath := zipPath + ".minisig"
 	if err := os.WriteFile(sigPath, sig, 0o644); err != nil {
 		t.Fatal(err)

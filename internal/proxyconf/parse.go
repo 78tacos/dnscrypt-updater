@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 func parseExampleTOML(src string, types map[string]string) (Catalog, error) {
@@ -219,19 +220,63 @@ func isHelpComment(trim string) bool {
 }
 
 func tableHeader(trim string) (name string, commented bool, ok bool) {
-	s := trim
+	s := strings.TrimSpace(trim)
 	if strings.HasPrefix(s, "#") {
 		commented = true
 		s = strings.TrimSpace(strings.TrimPrefix(s, "#"))
 	}
-	if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+	s = strings.TrimSpace(stripInlineComment(s))
+	if strings.HasPrefix(s, "[[") && strings.HasSuffix(s, "]]") && len(s) >= 4 {
+		name = strings.TrimSpace(s[2 : len(s)-2])
+	} else if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") && len(s) >= 2 {
+		name = strings.TrimSpace(s[1 : len(s)-1])
+	} else {
 		return "", false, false
 	}
-	name = strings.TrimSpace(s[1 : len(s)-1])
-	if name == "" || strings.Contains(name, " ") {
+	if !isValidTableName(name) {
 		return "", false, false
 	}
 	return name, commented, true
+}
+
+func isValidTableName(name string) bool {
+	if name == "" {
+		return false
+	}
+	inSQ, inDQ := false, false
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if inDQ {
+			if c == '\\' {
+				if i+1 >= len(name) {
+					return false
+				}
+				i++
+				continue
+			}
+			if c == '"' {
+				inDQ = false
+			}
+			continue
+		}
+		if inSQ {
+			if c == '\'' {
+				inSQ = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inSQ = true
+		case '"':
+			inDQ = true
+		default:
+			if !(c == '.' || c == '_' || c == '-' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+				return false
+			}
+		}
+	}
+	return !inSQ && !inDQ
 }
 
 func readKey(lines []string, i int) (key, val string, commented bool, end int, ok bool) {
@@ -297,18 +342,27 @@ func countOpen(s string) int {
 	n := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '\'' && !inDQ {
-			inSQ = !inSQ
+		if inDQ {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == '"' {
+				inDQ = false
+			}
 			continue
 		}
-		if c == '"' && !inSQ {
-			inDQ = !inDQ
-			continue
-		}
-		if inSQ || inDQ {
+		if inSQ {
+			if c == '\'' {
+				inSQ = false
+			}
 			continue
 		}
 		switch c {
+		case '\'':
+			inSQ = true
+		case '"':
+			inDQ = true
 		case '[', '{':
 			n++
 		case ']', '}':
@@ -322,11 +376,28 @@ func stripInlineComment(s string) string {
 	inSQ, inDQ := false, false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '\'' && !inDQ {
-			inSQ = !inSQ
-		} else if c == '"' && !inSQ {
-			inDQ = !inDQ
-		} else if c == '#' && !inSQ && !inDQ {
+		if inDQ {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == '"' {
+				inDQ = false
+			}
+			continue
+		}
+		if inSQ {
+			if c == '\'' {
+				inSQ = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inSQ = true
+		case '"':
+			inDQ = true
+		case '#':
 			return strings.TrimSpace(s[:i])
 		}
 	}
@@ -388,12 +459,95 @@ func decodeTOMLScalar(raw, typ string) (any, error) {
 
 func unquoteTOML(s string) string {
 	s = strings.TrimSpace(s)
+	if len(s) >= 6 {
+		if strings.HasPrefix(s, "'''") && strings.HasSuffix(s, "'''") {
+			inner := s[3 : len(s)-3]
+			inner = strings.TrimPrefix(inner, "\r\n")
+			inner = strings.TrimPrefix(inner, "\n")
+			return inner
+		}
+		if strings.HasPrefix(s, `"""`) && strings.HasSuffix(s, `"""`) {
+			inner := s[3 : len(s)-3]
+			inner = strings.TrimPrefix(inner, "\r\n")
+			inner = strings.TrimPrefix(inner, "\n")
+			if u, ok := unescapeTOMLBasic(inner); ok {
+				return u
+			}
+			return inner
+		}
+	}
 	if len(s) >= 2 {
-		if (s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"') {
+		if s[0] == '\'' && s[len(s)-1] == '\'' {
 			return s[1 : len(s)-1]
+		}
+		if s[0] == '"' && s[len(s)-1] == '"' {
+			inner := s[1 : len(s)-1]
+			if u, ok := unescapeTOMLBasic(inner); ok {
+				return u
+			}
+			return inner
 		}
 	}
 	return s
+}
+
+func unescapeTOMLBasic(s string) (string, bool) {
+	if !strings.ContainsRune(s, '\\') {
+		return s, true
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", false
+		}
+		i++
+		switch s[i] {
+		case 'b':
+			b.WriteByte('\b')
+		case 't':
+			b.WriteByte('\t')
+		case 'n':
+			b.WriteByte('\n')
+		case 'f':
+			b.WriteByte('\f')
+		case 'r':
+			b.WriteByte('\r')
+		case 'e':
+			b.WriteByte(0x1b)
+		case '"':
+			b.WriteByte('"')
+		case '\\':
+			b.WriteByte('\\')
+		case 'u':
+			if i+4 >= len(s) {
+				return "", false
+			}
+			v, err := strconv.ParseUint(s[i+1:i+5], 16, 32)
+			if err != nil || !utf8.ValidRune(rune(v)) {
+				return "", false
+			}
+			b.WriteRune(rune(v))
+			i += 4
+		case 'U':
+			if i+8 >= len(s) {
+				return "", false
+			}
+			v, err := strconv.ParseUint(s[i+1:i+9], 16, 32)
+			if err != nil || !utf8.ValidRune(rune(v)) {
+				return "", false
+			}
+			b.WriteRune(rune(v))
+			i += 8
+		default:
+			return "", false
+		}
+	}
+	return b.String(), true
 }
 
 func parseStringList(s string) []string {
@@ -442,25 +596,50 @@ func splitTOMLList(s string) []string {
 	depth := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '\'' && !inDQ {
-			inSQ = !inSQ
-		} else if c == '"' && !inSQ {
-			inDQ = !inDQ
-		} else if !inSQ && !inDQ {
-			switch c {
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-			case ',':
-				if depth == 0 {
-					parts = append(parts, b.String())
-					b.Reset()
-					continue
+		if inDQ {
+			b.WriteByte(c)
+			if c == '\\' {
+				if i+1 < len(s) {
+					i++
+					b.WriteByte(s[i])
 				}
+				continue
 			}
+			if c == '"' {
+				inDQ = false
+			}
+			continue
 		}
-		b.WriteByte(c)
+		if inSQ {
+			b.WriteByte(c)
+			if c == '\'' {
+				inSQ = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inSQ = true
+			b.WriteByte(c)
+		case '"':
+			inDQ = true
+			b.WriteByte(c)
+		case '{', '[':
+			depth++
+			b.WriteByte(c)
+		case '}', ']':
+			depth--
+			b.WriteByte(c)
+		case ',':
+			if depth == 0 {
+				parts = append(parts, b.String())
+				b.Reset()
+				continue
+			}
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
 	}
 	if b.Len() > 0 {
 		parts = append(parts, b.String())

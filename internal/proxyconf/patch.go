@@ -3,6 +3,7 @@ package proxyconf
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -82,6 +83,13 @@ func (d *doc) values(cat Catalog) map[string]Value {
 	}
 	out := make(map[string]Value, len(d.spans))
 	for _, sp := range d.spans {
+		if prev, exists := out[sp.path]; exists {
+			// Active (uncommented) spans always win over commented examples;
+			// among spans of the same kind, keep the first to stay consistent with find().
+			if prev.Present || sp.commented {
+				continue
+			}
+		}
 		v := Value{
 			Path:    sp.path,
 			Present: !sp.commented,
@@ -104,10 +112,20 @@ func (d *doc) values(cat Catalog) map[string]Value {
 }
 
 func (d *doc) find(path string) (int, bool) {
+	commentedIdx := -1
 	for i, sp := range d.spans {
-		if sp.path == path {
+		if sp.path != path {
+			continue
+		}
+		if !sp.commented {
 			return i, true
 		}
+		if commentedIdx < 0 {
+			commentedIdx = i
+		}
+	}
+	if commentedIdx >= 0 {
+		return commentedIdx, true
 	}
 	return -1, false
 }
@@ -127,7 +145,30 @@ func (d *doc) applyPatch(p Patch, cat Catalog) error {
 		if !p.Enabled {
 			line = "# " + line
 		}
-		d.replaceSpan(i, []string{ensureNL(line)})
+		type spanEdit struct {
+			idx      int
+			newlines []string
+		}
+		edits := []spanEdit{{idx: i, newlines: []string{ensureNL(line)}}}
+		for j, other := range d.spans {
+			if j == i || other.path != path || other.commented {
+				continue
+			}
+			edits = append(edits, spanEdit{
+				idx:      j,
+				newlines: commentLines(d.lines[other.start : other.end+1]),
+			})
+		}
+		sort.Slice(edits, func(a, b int) bool {
+			return d.spans[edits[a].idx].start > d.spans[edits[b].idx].start
+		})
+		for _, ed := range edits {
+			esp := d.spans[ed.idx]
+			head := append([]string{}, d.lines[:esp.start]...)
+			tail := append([]string{}, d.lines[esp.end+1:]...)
+			d.lines = append(head, append(ed.newlines, tail...)...)
+		}
+		d.rebuild()
 		return nil
 	}
 	if !p.Enabled && enc == "" {
@@ -141,23 +182,33 @@ func (d *doc) applyPatch(p Patch, cat Catalog) error {
 	return d.insertInSection(section, ensureNL(line), path, key, !p.Enabled, enc)
 }
 
-func (d *doc) replaceSpan(idx int, newlines []string) {
-	sp := d.spans[idx]
-	head := append([]string{}, d.lines[:sp.start]...)
-	tail := append([]string{}, d.lines[sp.end+1:]...)
-	d.lines = append(head, append(newlines, tail...)...)
-	d.rebuild()
+func commentLines(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, ln := range lines {
+		if strings.HasPrefix(strings.TrimSpace(ln), "#") {
+			out[i] = ln
+		} else {
+			out[i] = "# " + ln
+		}
+	}
+	return out
 }
 
 func (d *doc) insertInSection(section, line, path, key string, commented bool, raw string) error {
 	insertAt := d.sectionInsertIndex(section)
 	if insertAt < 0 {
 		if section != "" {
+			if len(d.lines) > 0 && !strings.HasSuffix(d.lines[len(d.lines)-1], "\n") {
+				d.lines[len(d.lines)-1] += "\n"
+			}
 			d.lines = append(d.lines, "\n", ensureNL("["+section+"]"), "\n")
 		}
 		d.lines = append(d.lines, line)
 		d.rebuild()
 		return nil
+	}
+	if insertAt == len(d.lines) && len(d.lines) > 0 && !strings.HasSuffix(d.lines[len(d.lines)-1], "\n") {
+		d.lines[len(d.lines)-1] += "\n"
 	}
 	head := append([]string{}, d.lines[:insertAt]...)
 	tail := append([]string{}, d.lines[insertAt:]...)
@@ -178,12 +229,11 @@ func (d *doc) sectionInsertIndex(section string) int {
 			// root: before first table
 			return i
 		}
+		if header >= 0 {
+			return i
+		}
 		if t == section {
 			header = i
-			continue
-		}
-		if header >= 0 && t != section && (section == "" || !strings.HasPrefix(t, section+".")) {
-			return i
 		}
 	}
 	if section == "" {
@@ -314,11 +364,45 @@ func encodeInlineTable(m map[string]any) string {
 }
 
 func quoteTOML(s string) string {
-	if !strings.ContainsAny(s, "'\n") {
+	useBasic := false
+	for _, r := range s {
+		if r == '\'' || r < 0x20 || r == 0x7f {
+			useBasic = true
+			break
+		}
+	}
+	if !useBasic {
 		return "'" + s + "'"
 	}
-	b, _ := json.Marshal(s)
-	return string(b)
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // ApplyPatches returns a new toml document with surgical key updates.

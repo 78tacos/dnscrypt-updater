@@ -163,7 +163,7 @@ func (a *Applier) Apply(ctx context.Context, archive githubrel.SignedArchive, ta
 	if err != nil {
 		return out, err
 	}
-	if err := verifyArchive(archivePath, sig, a.pubKey()); err != nil {
+	if err := verifyArchive(archivePath, sig, a.pubKey(), archive.Archive.Name); err != nil {
 		return out, err
 	}
 	out.Verified = true
@@ -198,9 +198,11 @@ func (a *Applier) Apply(ctx context.Context, archive githubrel.SignedArchive, ta
 			stopBin = candidate
 		}
 	}
+	wasRunning := false
 	if opts.ManageService && stopBin != "" {
 		st, _ := svc.Query(ctx)
 		if st.Running {
+			wasRunning = true
 			if err := svc.Stop(ctx, stopBin); err != nil {
 				a.log().Warn("stop service", "err", err)
 			}
@@ -209,6 +211,14 @@ func (a *Applier) Apply(ctx context.Context, archive githubrel.SignedArchive, ta
 
 	binPath, backup, fresh, err := installPayload(extractDir, destDir, a.goos())
 	if err != nil {
+		if backup != "" {
+			_ = restoreBackup(backup, filepath.Join(destDir, proxyBinaryName(a.goos())))
+		}
+		if wasRunning {
+			if serr := svc.Start(ctx, stopBin); serr != nil {
+				a.log().Warn("restart service after failed install", "err", serr)
+			}
+		}
 		return out, err
 	}
 	out.BinaryPath = binPath
@@ -220,6 +230,11 @@ func (a *Applier) Apply(ctx context.Context, archive githubrel.SignedArchive, ta
 		if err := a.runCheck(ctx, binPath, tomlPath); err != nil {
 			if backup != "" {
 				_ = restoreBackup(backup, binPath)
+			}
+			if wasRunning {
+				if serr := svc.Start(ctx, binPath); serr != nil {
+					a.log().Warn("restart service after failed check", "err", serr)
+				}
 			}
 			return out, fmt.Errorf("installed binary failed -check: %w", err)
 		}

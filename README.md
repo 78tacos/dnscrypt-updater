@@ -82,7 +82,7 @@ GitHub Releases publish `dnscrypt-proxy-updater.exe` zips for Windows amd64/arm6
 
 ### From source (any OS)
 
-Requires [Go 1.22+](https://go.dev/dl/).
+Requires [Go 1.26+](https://go.dev/dl/).
 
 ```bash
 git clone https://github.com/78tacos/dnscrypt-updater.git
