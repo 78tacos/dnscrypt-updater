@@ -412,3 +412,63 @@ func TestDynamicCatalogAndAutostart(t *testing.T) {
 		t.Fatal("state did not reflect autostart")
 	}
 }
+
+func TestStateDoesNotBlockDuringElevatedApply(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	toml := filepath.Join(dir, "dnscrypt-proxy.toml")
+	if err := os.WriteFile(toml, []byte("listen_addresses = ['127.0.0.1:53']\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "dnscrypt-proxy")
+	if err := os.WriteFile(bin, []byte("ok"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inElevate := make(chan struct{})
+	releaseElevate := make(chan struct{})
+	srv, err := New(Options{
+		Locate:         func() (string, string, bool) { return dir, bin, false },
+		Check:          func(context.Context, string, string) error { return nil },
+		CanWrite:       func(string) bool { return false },
+		NeedsElevation: func() bool { return true },
+		ForceWriteErr:  os.ErrPermission,
+		Elevate: func(context.Context, string) error {
+			close(inElevate)
+			<-releaseElevate
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	applyDone := make(chan error, 1)
+	go func() {
+		body := `{"patches":[{"path":"force_tcp","enabled":true,"value":true}]}`
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/apply?token="+srv.token, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = res.Body.Close()
+		}
+		applyDone <- err
+	}()
+
+	<-inElevate
+	res, err := http.Get(ts.URL + "/api/state?token=" + srv.token)
+	if err != nil {
+		close(releaseElevate)
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		close(releaseElevate)
+		t.Fatalf("state during UAC returned %d", res.StatusCode)
+	}
+	close(releaseElevate)
+	if err := <-applyDone; err != nil {
+		t.Fatal(err)
+	}
+}

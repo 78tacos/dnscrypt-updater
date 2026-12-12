@@ -58,6 +58,8 @@ type Runtime struct {
 	Log    *slog.Logger
 
 	mu     sync.Mutex
+	pollMu sync.Mutex // serializes poll
+	saveMu sync.Mutex // serializes state.json writes
 	cfg    config.File
 	state  config.State
 	last   check.Result
@@ -179,6 +181,8 @@ func (rt *Runtime) CheckOnce(ctx context.Context, stdout io.Writer) (int, error)
 }
 
 func (rt *Runtime) poll(ctx context.Context, force bool) (check.Result, error) {
+	rt.pollMu.Lock()
+	defer rt.pollMu.Unlock()
 	rt.mu.Lock()
 	cfg := rt.cfg
 	st := rt.state
@@ -186,10 +190,13 @@ func (rt *Runtime) poll(ctx context.Context, force bool) (check.Result, error) {
 
 	res, st, err := rt.Engine.Run(ctx, cfg, st, force)
 	rt.mu.Lock()
+	// Keep notification bookkeeping written by maybeNotify during Run.
+	st.LastNotifiedVersion = rt.state.LastNotifiedVersion
+	st.LastNotFoundNotified = rt.state.LastNotFoundNotified
 	rt.state = st
 	rt.last = res
 	rt.mu.Unlock()
-	if serr := config.SaveState(rt.Paths.State, st); serr != nil {
+	if serr := rt.saveState(); serr != nil {
 		rt.Log.Warn("save state", "err", serr)
 	}
 	if err != nil {
@@ -198,6 +205,15 @@ func (rt *Runtime) poll(ctx context.Context, force bool) (check.Result, error) {
 		rt.Log.Info("check", "local", res.LocalVersion, "remote", res.RemoteVersion, "update", res.UpdateAvailable, "notify", res.ShouldNotify)
 	}
 	return res, err
+}
+
+func (rt *Runtime) saveState() error {
+	rt.saveMu.Lock()
+	defer rt.saveMu.Unlock()
+	rt.mu.Lock()
+	st := rt.state
+	rt.mu.Unlock()
+	return config.SaveState(rt.Paths.State, st)
 }
 
 func (rt *Runtime) maybeNotify(res check.Result) {
@@ -225,9 +241,8 @@ func (rt *Runtime) maybeNotify(res check.Result) {
 	if res.UpdateAvailable && res.RemoteVersion != "" {
 		rt.state.LastNotifiedVersion = res.RemoteVersion
 	}
-	st := rt.state
 	rt.mu.Unlock()
-	if err := config.SaveState(rt.Paths.State, st); err != nil {
+	if err := rt.saveState(); err != nil {
 		rt.Log.Warn("save state after notify", "err", err)
 	}
 }

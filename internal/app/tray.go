@@ -81,27 +81,45 @@ func (rt *Runtime) onReady(ctx context.Context) {
 		}
 	}
 
+	var busyMu sync.Mutex
+	installing, applying := false, false
+	setBusy := func(flag *bool, v bool) {
+		busyMu.Lock()
+		*flag = v
+		busyMu.Unlock()
+	}
+
 	applyStatus := func() {
+		busyMu.Lock()
+		defer busyMu.Unlock()
 		res := rt.snapshot()
 		syncAutostart()
 		systray.SetTooltip(tooltipFor(res))
 		mLocal.SetTitle(statusMenuTitle(res))
 		mRemote.SetTitle(remoteMenuTitle(res))
 		mAsset.SetTitle(assetMenuTitle(res))
-		mInstall.SetTitle(installMenuTitle(res))
+		if installing {
+			mInstall.SetTitle("Installing dnscrypt-proxy…")
+		} else {
+			mInstall.SetTitle(installMenuTitle(res))
+		}
 		if res.ReleaseURL == "" {
 			mOpen.Disable()
 		} else {
 			mOpen.Enable()
 		}
-		if res.OfficialAssetURL == "" {
+		if res.OfficialAssetURL == "" || installing {
 			mInstall.Disable()
 		} else {
 			mInstall.Enable()
 		}
 		if proxyconf.ReadPending(rt.Paths.Pending).Present {
 			mPending.Show()
-			mPending.Enable()
+			if applying {
+				mPending.Disable()
+			} else {
+				mPending.Enable()
+			}
 		} else {
 			mPending.Disable()
 			mPending.Hide()
@@ -148,6 +166,7 @@ func (rt *Runtime) onReady(ctx context.Context) {
 				}
 				applyStatus()
 			case <-mInstall.ClickedCh:
+				setBusy(&installing, true)
 				mInstall.Disable()
 				mInstall.SetTitle("Installing dnscrypt-proxy…")
 				// Install relaunches this exe with ShellExecute "runas" when the
@@ -158,6 +177,7 @@ func (rt *Runtime) onReady(ctx context.Context) {
 				} else {
 					rt.Log.Info("install", "msg", res.Message, "path", res.BinaryPath)
 				}
+				setBusy(&installing, false)
 				applyStatus()
 			case <-mOpen.ClickedCh:
 				if err := rt.openRelease(); err != nil {
@@ -191,6 +211,7 @@ func (rt *Runtime) onReady(ctx context.Context) {
 				}
 				syncAutostart()
 			case <-mPending.ClickedCh:
+				setBusy(&applying, true)
 				mPending.Disable()
 				mPending.SetTitle("Applying pending settings…")
 				res, err := rt.ApplyPending(ctx)
@@ -200,6 +221,7 @@ func (rt *Runtime) onReady(ctx context.Context) {
 					rt.Log.Info("apply pending", "msg", res.Message)
 				}
 				mPending.SetTitle("Apply pending settings")
+				setBusy(&applying, false)
 				applyStatus()
 			case <-mQuit.ClickedCh:
 				systray.Quit()

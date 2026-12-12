@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.22.x"
+          go-version: "1.26.x"
       - name: Refresh vendored schema
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -40,10 +40,15 @@ jobs:
           BRANCH="upstream-schema-${TAG}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth=1 origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null; then
+            LEASE="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
+          else
+            LEASE=""
+          fi
           git checkout -B "$BRANCH"
           git add internal/proxyconf/upstream internal/proxyconf/catalog_gen.go
           git commit -m "Refresh vendored dnscrypt-proxy schema to ${TAG}"
-          git push --force-with-lease origin "$BRANCH"
+          git push --force-with-lease="refs/heads/${BRANCH}:${LEASE}" origin "$BRANCH"
           open="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq 'length')"
           if [ "$open" != "0" ]; then
             echo "Pull request already open."

@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aead.dev/minisign"
 
@@ -244,18 +246,23 @@ func TestVerifyArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	sig := r.Sign(priv)
+	_ = r
+	raw, _ := os.ReadFile(path)
+	sig := minisign.SignWithComments(priv, raw, "timestamp:1\tfile:a.zip", "")
 	pubText, err := pub.MarshalText()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyArchive(path, sig, string(pubText)); err != nil {
+	if err := verifyArchive(path, sig, string(pubText), "a.zip"); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyArchive(path, sig, githubrel.MinisignPubKey); err == nil {
+	if err := verifyArchive(path, sig, githubrel.MinisignPubKey, "a.zip"); err == nil {
 		t.Fatal("wrong key must fail")
 	}
-	if err := verifyArchive(path, []byte("untrusted comment: x\nnot-a-sig\n"), string(pubText)); err == nil {
+	if err := verifyArchive(path, sig, string(pubText), "other.zip"); err == nil {
+		t.Fatal("mismatched asset name must fail")
+	}
+	if err := verifyArchive(path, []byte("untrusted comment: x\nnot-a-sig\n"), string(pubText), "a.zip"); err == nil {
 		t.Fatal("garbage sig must fail")
 	}
 }
@@ -296,7 +303,9 @@ func TestApplyEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = zf.Close()
-	sig := r.Sign(priv)
+	_ = r
+	rawZip, _ := os.ReadFile(zipPath)
+	sig := minisign.SignWithComments(priv, rawZip, "timestamp:1\tfile:dnscrypt-proxy-win64-2.1.18.zip", "")
 	sigPath := zipPath + ".minisig"
 	if err := os.WriteFile(sigPath, sig, 0o644); err != nil {
 		t.Fatal(err)
@@ -528,4 +537,36 @@ func writeTarGz(path string, files map[string]string) error {
 		return err
 	}
 	return gz.Close()
+}
+
+func TestWaitForServiceStoppedPropagatesErrorsAndCancellation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runCanceled := func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		return nil, ctx.Err()
+	}
+	if err := waitForServiceStopped(ctx, runCanceled, time.Millisecond, time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	runErr := func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		return []byte("Access is denied."), errors.New("exit status 5")
+	}
+	if err := waitForServiceStopped(context.Background(), runErr, time.Millisecond, time.Second); err == nil {
+		t.Fatal("expected sc query failure to return error, got nil")
+	}
+
+	// Error 1061 during sc stop followed by a failed sc query must not return nil.
+	call := 0
+	run1061 := func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		call++
+		if call == 1 {
+			return []byte("[SC] ControlService FAILED 1061: The service cannot accept control messages at this time."), errors.New("exit status 1061")
+		}
+		return []byte("Access is denied."), errors.New("exit status 5")
+	}
+	if err := stopWindowsService(context.Background(), run1061, time.Millisecond, time.Second); err == nil {
+		t.Fatal("expected error when sc query fails after 1061")
+	}
 }

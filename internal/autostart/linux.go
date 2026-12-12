@@ -71,7 +71,9 @@ func linuxDesktop(exec string) string {
 
 // desktopExec quotes an Exec= argument and escapes it the way the desktop
 // entry spec requires. A literal percent is always %% so it is not read as a
-// field code. Inside quotes, backslash, quote, dollar, and backtick are escaped.
+// field code. Inside quotes, backslash, quote, dollar, and backtick are escaped,
+// and every backslash is then doubled because desktop key values undergo string
+// unescaping before Exec argument parsing.
 func desktopExec(path string) string {
 	needsQuote := strings.ContainsAny(path, " \t\n\"\\$`'")
 	var b strings.Builder
@@ -94,5 +96,5 @@ func desktopExec(path string) string {
 	if needsQuote {
 		b.WriteByte('"')
 	}
-	return b.String()
+	return strings.ReplaceAll(b.String(), `\`, `\\`)
 }

@@ -111,4 +111,61 @@ func TestEncodeLists(t *testing.T) {
 	if err != nil || s != "true" {
 		t.Fatalf("%s %v", s, err)
 	}
+	intList := encodeTOML([]any{"52392", float64(49199)}, TypeIntList)
+	if intList != "[52392, 49199]" {
+		t.Fatalf("int list %s", intList)
+	}
+}
+
+func TestApplyPatchesRefusesIncompleteValue(t *testing.T) {
+	t.Parallel()
+	src := `server_names = ['cloudflare'
+listen_addresses = ['127.0.0.1:53']
+ipv4_servers = true
+ipv6_servers = false
+dnscrypt_servers = true
+doh_servers = true
+require_dnssec = true
+`
+	cat := Catalog{Fields: []Field{
+		{Path: "server_names", Type: TypeStringList, Key: "server_names"},
+	}}
+	out, err := ApplyPatches(src, []Patch{
+		{Path: "server_names", Enabled: true, Value: mustJSON([]string{"quad9"})},
+	}, cat)
+	if err == nil {
+		t.Fatalf("expected error for incomplete value, got output:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "incomplete value") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestApplyPatchesIntListUnderOther(t *testing.T) {
+	t.Parallel()
+	src := "listen_addresses = ['127.0.0.1:53']\ntls_cipher_suite = [52392, 49199]\n"
+	cat := (Catalog{Fields: []Field{
+		{Path: "listen_addresses", Type: TypeStringList, Key: "listen_addresses"},
+	}}).WithUnknownLive(src)
+
+	f, ok := cat.FieldByPath("tls_cipher_suite")
+	if !ok || f.Type != TypeIntList {
+		t.Fatalf("expected tls_cipher_suite TypeIntList, got %+v ok=%v", f, ok)
+	}
+
+	out, err := ApplyPatches(src, []Patch{
+		{Path: "tls_cipher_suite", Enabled: true, Value: mustJSON([]string{"52392"})},
+	}, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "tls_cipher_suite = [52392]") {
+		t.Fatalf("expected unquoted int list, got:\n%s", out)
+	}
+
+	if _, err := ApplyPatches(src, []Patch{
+		{Path: "tls_cipher_suite", Enabled: true, Value: mustJSON([]string{"not-an-int"})},
+	}, cat); err == nil {
+		t.Fatal("expected error for non-integer in TypeIntList")
+	}
 }

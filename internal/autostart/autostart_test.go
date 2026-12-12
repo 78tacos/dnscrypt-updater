@@ -132,9 +132,11 @@ func TestDesktopExec(t *testing.T) {
 		{"/home/someone/My Apps/dnscrypt-proxy-updater", `"/home/someone/My Apps/dnscrypt-proxy-updater"`},
 		{"/home/alice/apps%z/updater", "/home/alice/apps%%z/updater"},
 		{"/home/o'brien/app", `"/home/o'brien/app"`},
-		{"/opt/app$dir/updater", `"/opt/app\$dir/updater"`},
-		{"/opt/app`id`/updater", "\"/opt/app\\`id\\`/updater\""},
-		{"/opt/app\\bin\\updater", `"/opt/app\\bin\\updater"`},
+		{"/opt/app$dir/updater", `"/opt/app\\$dir/updater"`},
+		{"/opt/app`id`/updater", "\"/opt/app\\\\`id\\\\`/updater\""},
+		{`/opt/app"q"/updater`, `"/opt/app\\"q\\"/updater"`},
+		{"/opt/app\\bin\\updater", `"/opt/app\\\\bin\\\\updater"`},
+		{"/opt/app(1)&a;b/updater", "/opt/app(1)&a;b/updater"},
 	}
 	for _, tc := range cases {
 		if got := desktopExec(tc.in); got != tc.want {

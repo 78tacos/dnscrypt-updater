@@ -58,7 +58,8 @@ type Autostart interface {
 type Server struct {
 	opts  Options
 	token string
-	mu    sync.Mutex
+	mu    sync.Mutex // serializes /api/apply saves
+	catMu sync.Mutex // protects cached base catalog and snapshot persistence
 	srv   *http.Server
 	url   string
 	cat   proxyconf.Catalog
@@ -192,16 +193,15 @@ func (s *Server) locate() (installDir, binaryPath string, manageService bool) {
 
 // Reload reads the settings catalog again. Call it after a successful update.
 func (s *Server) Reload() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	dir, _, _ := s.locate()
 	s.loadBase(dir)
 }
 
 // loadBase replaces the cached catalog when installDir's example parses.
-// Caller holds s.mu.
 func (s *Server) loadBase(installDir string) proxyconf.Catalog {
 	cat, err := proxyconf.LoadCatalog(installDir)
+	s.catMu.Lock()
+	defer s.catMu.Unlock()
 	if err != nil {
 		if s.opts.Log != nil {
 			s.opts.Log.Warn("reload settings catalog", "err", err)
@@ -213,8 +213,6 @@ func (s *Server) loadBase(installDir string) proxyconf.Catalog {
 }
 
 func (s *Server) snapshot() (snapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	installDir, binaryPath, manageService := s.locate()
 	_ = manageService
 	base := s.loadBase(installDir)
@@ -272,8 +270,9 @@ func (s *Server) snapshot() (snapshot, error) {
 }
 
 // annotate applies New-in badges from the persisted prior catalog, then adds
-// live keys the example does not know. Caller holds s.mu.
+// live keys the example does not know.
 func (s *Server) annotate(base proxyconf.Catalog, tomlRaw string) proxyconf.Catalog {
+	s.catMu.Lock()
 	snap, err := proxyconf.LoadCatalogSnapshot(s.opts.CatalogState)
 	if err != nil {
 		if s.opts.Log != nil {
@@ -287,6 +286,7 @@ func (s *Server) annotate(base proxyconf.Catalog, tomlRaw string) proxyconf.Cata
 			s.opts.Log.Warn("save catalog snapshot", "err", err)
 		}
 	}
+	s.catMu.Unlock()
 	if strings.TrimSpace(tomlRaw) != "" {
 		cat = cat.WithUnknownLive(tomlRaw)
 	}
