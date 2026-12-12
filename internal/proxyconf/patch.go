@@ -3,6 +3,7 @@ package proxyconf
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,8 +37,9 @@ type keySpan struct {
 }
 
 type doc struct {
-	lines []string
-	spans []keySpan
+	lines      []string
+	spans      []keySpan
+	incomplete error
 }
 
 func parseDoc(src string) *doc {
@@ -53,13 +55,17 @@ func parseDoc(src string) *doc {
 			i++
 			continue
 		}
-		key, val, commented, end, ok := readKey(d.lines, i)
+		key, val, commented, end, incomplete, ok := readKey(d.lines, i)
 		if !ok {
 			i++
 			continue
 		}
+		path := fieldPath(section, key)
+		if incomplete && d.incomplete == nil {
+			d.incomplete = fmt.Errorf("incomplete value for %q at line %d", path, i+1)
+		}
 		d.spans = append(d.spans, keySpan{
-			path:      fieldPath(section, key),
+			path:      path,
 			section:   section,
 			key:       key,
 			start:     i,
@@ -284,7 +290,40 @@ func encodePatchValue(raw json.RawMessage, cat Catalog, path string) (string, er
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
+	if typ == TypeIntList {
+		if arr, ok := v.([]any); ok {
+			return encodeIntList(arr, path)
+		}
+	}
 	return encodeTOML(v, typ), nil
+}
+
+func encodeIntList(arr []any, path string) (string, error) {
+	parts := make([]string, 0, len(arr))
+	for _, x := range arr {
+		switch n := x.(type) {
+		case float64:
+			if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) {
+				return "", fmt.Errorf("%s: expected integer, got %v", path, n)
+			}
+			parts = append(parts, strconv.FormatInt(int64(n), 10))
+		case json.Number:
+			v, err := strconv.ParseInt(strings.TrimSpace(n.String()), 10, 64)
+			if err != nil {
+				return "", fmt.Errorf("%s: invalid integer %q", path, n.String())
+			}
+			parts = append(parts, strconv.FormatInt(v, 10))
+		case string:
+			v, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+			if err != nil {
+				return "", fmt.Errorf("%s: invalid integer %q", path, n)
+			}
+			parts = append(parts, strconv.FormatInt(v, 10))
+		default:
+			return "", fmt.Errorf("%s: expected integer, got %T", path, x)
+		}
+	}
+	return "[" + strings.Join(parts, ", ") + "]", nil
 }
 
 func encodeTOML(v any, typ string) string {
@@ -304,14 +343,28 @@ func encodeTOML(v any, typ string) string {
 	case json.Number:
 		return val.String()
 	case string:
+		if typ == TypeInt {
+			if n, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil {
+				return strconv.FormatInt(n, 10)
+			}
+		}
+		// Raw text is only the table editor's own value. Nested strings are
+		// encoded with TypeString so a value like "[]" stays a quoted string.
+		if rawTOMLContainer(val) && (typ == TypeTable || typ == TypeInlineTableList) {
+			return strings.TrimSpace(val)
+		}
 		return quoteTOML(val)
 	case []any:
 		if typ == TypeInlineTableList {
 			return encodeInlineTables(val)
 		}
+		elemType := TypeString
+		if typ == TypeIntList {
+			elemType = TypeInt
+		}
 		parts := make([]string, 0, len(val))
 		for _, x := range val {
-			parts = append(parts, encodeTOML(x, TypeString))
+			parts = append(parts, encodeTOML(x, elemType))
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case map[string]any:
@@ -332,7 +385,7 @@ func encodeInlineTables(arr []any) string {
 	for _, x := range arr {
 		m, ok := x.(map[string]any)
 		if !ok {
-			parts = append(parts, encodeTOML(x, TypeUnknown))
+			parts = append(parts, encodeTOML(x, TypeString))
 			continue
 		}
 		parts = append(parts, encodeInlineTable(m))
@@ -358,9 +411,18 @@ func encodeInlineTable(m map[string]any) string {
 	}
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, k+" = "+encodeTOML(m[k], TypeUnknown))
+		parts = append(parts, k+" = "+encodeTOML(m[k], TypeString))
 	}
 	return "{ " + strings.Join(parts, ", ") + " }"
+}
+
+func rawTOMLContainer(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 {
+		return false
+	}
+	return (strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}")) ||
+		(strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]"))
 }
 
 func quoteTOML(s string) string {
@@ -409,6 +471,9 @@ func quoteTOML(s string) string {
 // Unknown keys and comments outside patched spans are preserved.
 func ApplyPatches(src string, patches []Patch, cat Catalog) (string, error) {
 	d := parseDoc(src)
+	if d.incomplete != nil {
+		return "", d.incomplete
+	}
 	for _, p := range patches {
 		if err := d.applyPatch(p, cat); err != nil {
 			return "", err

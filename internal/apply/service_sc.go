@@ -18,13 +18,18 @@ type scRunFunc func(ctx context.Context, dir, name string, args ...string) ([]by
 // service state token (e.g. "RUNNING", "STOP_PENDING", "STOPPED") and whether
 // the service exists.
 func parseSCQuery(out []byte) (state string, installed bool) {
+	state, installed, _ = parseSCQueryDetailed(out)
+	return state, installed
+}
+
+func parseSCQueryDetailed(out []byte) (state string, installed, notFound bool) {
 	text := strings.ToUpper(string(out))
 	if strings.Contains(text, "1060") || strings.Contains(text, "DOES NOT EXIST") {
-		return "", false
+		return "", false, true
 	}
 	installed = strings.Contains(text, "SERVICE_NAME") || strings.Contains(text, "STATE")
 	if !installed {
-		return "", false
+		return "", false, false
 	}
 	for _, line := range strings.Split(text, "\n") {
 		trim := strings.TrimSpace(line)
@@ -33,11 +38,11 @@ func parseSCQuery(out []byte) (state string, installed bool) {
 		}
 		if idx := strings.Index(trim, ":"); idx >= 0 {
 			if st := matchSCStateToken(trim[idx+1:]); st != "" {
-				return st, true
+				return st, true, false
 			}
 		}
 	}
-	return matchSCStateToken(text), true
+	return matchSCStateToken(text), true, false
 }
 
 func matchSCStateToken(s string) string {
@@ -59,9 +64,22 @@ func matchSCStateToken(s string) string {
 }
 
 func queryWindowsService(ctx context.Context, run scRunFunc) (ServiceStatus, string, error) {
-	out, _ := run(ctx, "", "sc", "query", "dnscrypt-proxy")
-	state, installed := parseSCQuery(out)
+	out, err := run(ctx, "", "sc", "query", "dnscrypt-proxy")
+	if ctx.Err() != nil {
+		return ServiceStatus{}, "", ctx.Err()
+	}
+	state, installed, notFound := parseSCQueryDetailed(out)
+	if notFound {
+		return ServiceStatus{}, "", nil
+	}
 	if !installed {
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg == "" {
+				msg = err.Error()
+			}
+			return ServiceStatus{}, "", fmt.Errorf("sc query dnscrypt-proxy: %s", msg)
+		}
 		return ServiceStatus{}, "", nil
 	}
 	return ServiceStatus{
@@ -80,9 +98,11 @@ func waitForServiceStopped(ctx context.Context, run scRunFunc, pollInterval, tim
 	deadline := time.Now().Add(timeout)
 	lastState := "UNKNOWN"
 	for {
-		out, _ := run(ctx, "", "sc", "query", "dnscrypt-proxy")
-		state, installed := parseSCQuery(out)
-		if !installed || state == "STOPPED" {
+		st, state, err := queryWindowsService(ctx, run)
+		if err != nil {
+			return err
+		}
+		if !st.Installed || state == "STOPPED" {
 			return nil
 		}
 		if state != "" {
@@ -116,8 +136,11 @@ func stopWindowsService(ctx context.Context, run scRunFunc, pollInterval, timeou
 		// Error 1061 (cannot accept control messages) can occur when the service
 		// is already STOP_PENDING; verify via sc query before failing.
 		if strings.Contains(text, "1061") || strings.Contains(text, "CANNOT ACCEPT CONTROL MESSAGES") {
-			_, state, _ := queryWindowsService(ctx, run)
-			if state == "" || state == "STOPPED" {
+			st, state, qerr := queryWindowsService(ctx, run)
+			if qerr != nil {
+				return fmt.Errorf("sc stop dnscrypt-proxy: %w", qerr)
+			}
+			if !st.Installed || state == "STOPPED" {
 				return nil
 			}
 			if state == "STOP_PENDING" {

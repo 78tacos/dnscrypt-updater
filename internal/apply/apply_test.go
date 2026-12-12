@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,10 +14,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aead.dev/minisign"
 
 	"github.com/78tacos/dnscrypt-updater/internal/githubrel"
+	"github.com/78tacos/dnscrypt-updater/internal/proxyconf"
 )
 
 func TestValidateAssetURL(t *testing.T) {
@@ -202,6 +205,24 @@ func TestInstallPayloadFreshCopiesExampleToml(t *testing.T) {
 	}
 	if string(toml) != "listen" {
 		t.Fatalf("toml %q", toml)
+	}
+}
+
+func TestWriteExampleTag(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := writeExampleTag(dir, "v2.2.1"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, proxyconf.ExampleTagName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "2.2.1\n" {
+		t.Fatalf("tag %q", b)
+	}
+	if err := writeExampleTag(dir, ""); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -516,4 +537,36 @@ func writeTarGz(path string, files map[string]string) error {
 		return err
 	}
 	return gz.Close()
+}
+
+func TestWaitForServiceStoppedPropagatesErrorsAndCancellation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runCanceled := func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		return nil, ctx.Err()
+	}
+	if err := waitForServiceStopped(ctx, runCanceled, time.Millisecond, time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	runErr := func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		return []byte("Access is denied."), errors.New("exit status 5")
+	}
+	if err := waitForServiceStopped(context.Background(), runErr, time.Millisecond, time.Second); err == nil {
+		t.Fatal("expected sc query failure to return error, got nil")
+	}
+
+	// Error 1061 during sc stop followed by a failed sc query must not return nil.
+	call := 0
+	run1061 := func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		call++
+		if call == 1 {
+			return []byte("[SC] ControlService FAILED 1061: The service cannot accept control messages at this time."), errors.New("exit status 1061")
+		}
+		return []byte("Access is denied."), errors.New("exit status 5")
+	}
+	if err := stopWindowsService(context.Background(), run1061, time.Millisecond, time.Second); err == nil {
+		t.Fatal("expected error when sc query fails after 1061")
+	}
 }

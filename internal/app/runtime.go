@@ -19,6 +19,7 @@ import (
 	"github.com/78tacos/dnscrypt-updater/internal/githubrel"
 	"github.com/78tacos/dnscrypt-updater/internal/notify"
 	"github.com/78tacos/dnscrypt-updater/internal/openurl"
+	"github.com/78tacos/dnscrypt-updater/internal/settingsui"
 )
 
 const AppName = "dnscrypt-proxy-updater"
@@ -68,6 +69,7 @@ type Runtime struct {
 
 	settingsMu  sync.Mutex
 	settingsURL string
+	settingsSrv *settingsui.Server
 	menuPing    chan struct{}
 }
 
@@ -194,7 +196,7 @@ func (rt *Runtime) poll(ctx context.Context, force bool) (check.Result, error) {
 	rt.state = st
 	rt.last = res
 	rt.mu.Unlock()
-	if serr := rt.saveState(st); serr != nil {
+	if serr := rt.saveState(); serr != nil {
 		rt.Log.Warn("save state", "err", serr)
 	}
 	if err != nil {
@@ -205,9 +207,12 @@ func (rt *Runtime) poll(ctx context.Context, force bool) (check.Result, error) {
 	return res, err
 }
 
-func (rt *Runtime) saveState(st config.State) error {
+func (rt *Runtime) saveState() error {
 	rt.saveMu.Lock()
 	defer rt.saveMu.Unlock()
+	rt.mu.Lock()
+	st := rt.state
+	rt.mu.Unlock()
 	return config.SaveState(rt.Paths.State, st)
 }
 
@@ -236,9 +241,8 @@ func (rt *Runtime) maybeNotify(res check.Result) {
 	if res.UpdateAvailable && res.RemoteVersion != "" {
 		rt.state.LastNotifiedVersion = res.RemoteVersion
 	}
-	st := rt.state
 	rt.mu.Unlock()
-	if err := rt.saveState(st); err != nil {
+	if err := rt.saveState(); err != nil {
 		rt.Log.Warn("save state after notify", "err", err)
 	}
 }
@@ -362,6 +366,7 @@ func (rt *Runtime) Install(ctx context.Context) (apply.Result, error) {
 			out.Message = fmt.Sprintf("Installed dnscrypt-proxy %s at %s.", res.LocalVersion, res.BinaryPath)
 		}
 		out.Elevated = true
+		rt.reloadSettingsCatalog()
 		return out, nil
 	}
 
@@ -385,7 +390,17 @@ func (rt *Runtime) Install(ctx context.Context) (apply.Result, error) {
 	if _, perr := rt.poll(ctx, false); perr != nil {
 		rt.Log.Warn("post-install check", "err", perr)
 	}
+	rt.reloadSettingsCatalog()
 	return res, nil
+}
+
+func (rt *Runtime) reloadSettingsCatalog() {
+	rt.settingsMu.Lock()
+	srv := rt.settingsSrv
+	rt.settingsMu.Unlock()
+	if srv != nil {
+		srv.Reload()
+	}
 }
 
 // installSetsSystemDNS reports whether this install should point adapters at the local proxy.
