@@ -23,21 +23,24 @@ func extractArchive(archivePath, destDir string) error {
 	}
 }
 
+const maxExtractedBytes int64 = 256 << 20
+
 func unzip(archivePath, destDir string) error {
 	r, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
+	remaining := maxExtractedBytes
 	for _, f := range r.File {
-		if err := extractZipFile(destDir, f); err != nil {
+		if err := extractZipFile(destDir, f, &remaining); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func extractZipFile(destDir string, f *zip.File) error {
+func extractZipFile(destDir string, f *zip.File, remaining *int64) error {
 	target, err := safeJoin(destDir, f.Name)
 	if err != nil {
 		return err
@@ -57,12 +60,23 @@ func extractZipFile(destDir string, f *zip.File) error {
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(out, io.LimitReader(rc, maxAssetBytes))
+	limit := min(int64(maxAssetBytes), *remaining)
+	n, copyErr := io.Copy(out, io.LimitReader(rc, limit+1))
 	closeErr := out.Close()
 	if copyErr != nil {
+		_ = os.Remove(target)
 		return copyErr
 	}
-	return closeErr
+	if closeErr != nil {
+		_ = os.Remove(target)
+		return closeErr
+	}
+	if n > limit {
+		_ = os.Remove(target)
+		return fmt.Errorf("archive extraction exceeded size limit at %s", f.Name)
+	}
+	*remaining -= n
+	return nil
 }
 
 func untarGz(archivePath, destDir string) error {
@@ -77,6 +91,7 @@ func untarGz(archivePath, destDir string) error {
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	remaining := maxExtractedBytes
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -102,14 +117,22 @@ func untarGz(archivePath, destDir string) error {
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(out, io.LimitReader(tr, maxAssetBytes))
+			limit := min(int64(maxAssetBytes), remaining)
+			n, copyErr := io.Copy(out, io.LimitReader(tr, limit+1))
 			closeErr := out.Close()
 			if copyErr != nil {
+				_ = os.Remove(target)
 				return copyErr
 			}
 			if closeErr != nil {
+				_ = os.Remove(target)
 				return closeErr
 			}
+			if n > limit {
+				_ = os.Remove(target)
+				return fmt.Errorf("archive extraction exceeded size limit at %s", hdr.Name)
+			}
+			remaining -= n
 		default:
 			// skip links and other types
 		}
@@ -137,8 +160,9 @@ func safeJoin(destDir, name string) (string, error) {
 }
 
 func fileMode(mode os.FileMode) os.FileMode {
-	if mode == 0 {
+	perm := mode & os.ModePerm
+	if perm == 0 {
 		return 0o644
 	}
-	return mode
+	return perm
 }

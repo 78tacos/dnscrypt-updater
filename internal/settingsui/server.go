@@ -3,6 +3,7 @@ package settingsui
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -89,11 +90,13 @@ func randomToken() (string, error) {
 }
 
 func (s *Server) tokenOK(r *http.Request) bool {
+	want := []byte(s.token)
 	q := strings.TrimSpace(r.URL.Query().Get("token"))
-	if q == s.token {
+	if subtle.ConstantTimeCompare([]byte(q), want) == 1 {
 		return true
 	}
-	return strings.TrimSpace(r.Header.Get("X-Settings-Token")) == s.token
+	h := strings.TrimSpace(r.Header.Get("X-Settings-Token"))
+	return subtle.ConstantTimeCompare([]byte(h), want) == 1
 }
 
 func (s *Server) Handler() http.Handler {
@@ -484,6 +487,7 @@ func (s *Server) handlePending(w http.ResponseWriter, r *http.Request) {
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(true)
 	_ = enc.Encode(v)

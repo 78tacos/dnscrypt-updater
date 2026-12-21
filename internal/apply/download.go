@@ -51,6 +51,9 @@ func ValidateAssetURL(raw string) error {
 	if u.Scheme != "https" {
 		return fmt.Errorf("refusing non-https download url")
 	}
+	if u.User != nil {
+		return fmt.Errorf("refusing download url with embedded credentials")
+	}
 	if !allowedDownloadHost(u.Host) {
 		return fmt.Errorf("refusing download host %q", u.Host)
 	}
