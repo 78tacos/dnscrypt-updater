@@ -3,6 +3,6 @@
 package proxyconf
 
 const (
-	GeneratedUpstreamTag   = "2.1.21"
-	GeneratedExampleSHA256 = "adf958e0b67a4f91cfa0e9c89b5a521411b2665467965daf3879f66ca98ac4ae"
+	GeneratedUpstreamTag   = "2.1.22"
+	GeneratedExampleSHA256 = "d6bd1ef83df8910aebf73ee55f34f7cfe60799e2ae7ff34a4d3f2b7ccd3b74fb"
 )
