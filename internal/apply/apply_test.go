@@ -38,11 +38,25 @@ func TestValidateAssetURL(t *testing.T) {
 		"http://github.com/DNSCrypt/dnscrypt-proxy/releases/download/x.zip",
 		"https://evil.example/x.zip",
 		"https://github.com.evil.example/x.zip",
+		"https://user:pass@github.com/DNSCrypt/dnscrypt-proxy/releases/download/x.zip",
 	}
 	for _, u := range bads {
 		if err := ValidateAssetURL(u); err == nil {
 			t.Fatalf("expected reject %q", u)
 		}
+	}
+}
+
+func TestFileModeStripsSpecialBits(t *testing.T) {
+	t.Parallel()
+	if got := fileMode(0o4755); got != 0o755 {
+		t.Fatalf("got %o want 755", got)
+	}
+	if got := fileMode(os.ModeSetuid | os.ModeSetgid | 0o640); got != 0o640 {
+		t.Fatalf("got %o want 640", got)
+	}
+	if got := fileMode(0); got != 0o644 {
+		t.Fatalf("got %o want 644", got)
 	}
 }
 
